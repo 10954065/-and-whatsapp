@@ -1,5 +1,15 @@
 # Changelog
 
+## A light and dark switch
+
+* The sun and moon button in the site header, the phone menu and the app's top bar is now a
+  sliding switch. Its knob carries a sun in light mode and a moon in dark mode, and the empty
+  side shows the other icon faintly, so it's clear what a click will do. The knob slides with a
+  soft spring, or jumps straight across when the device asks for reduced motion.
+* Screen readers announce it as the "Dark theme" switch, on or off, and the tap area reaches
+  past the visible pill. It sits on the correct side from the first paint, before the page has
+  finished loading.
+
 ## Replies that understand people and sound like one
 
 * The assistant now reads messages the way customers actually write them: typos and text-speak
