@@ -78,10 +78,10 @@ describe("bookings", () => {
     const { actor, business, customer } = await setup();
     const service = await createService(actor, { name: "Braids", durationMinutes: 60, bufferMinutes: 15, price: 15_000 });
     const staff = await createStaffMember(actor, { name: "Akosua", serviceIds: [service.id], days: [6], start: "09:00", end: "12:00" });
-    const date = "2026-11-14"; // a Saturday
+    const date = "2030-11-16"; // a Saturday, kept in the future so real-clock booking checks pass
     const slots = await findAvailability(business.id, service.id, date, { now: new Date("2026-11-01T00:00:00Z") });
-    expect(slots[0].startsAt.toISOString()).toBe("2026-11-14T09:00:00.000Z");
-    expect(slots.at(-1)?.startsAt.toISOString()).toBe("2026-11-14T10:45:00.000Z");
+    expect(slots[0].startsAt.toISOString()).toBe("2030-11-16T09:00:00.000Z");
+    expect(slots.at(-1)?.startsAt.toISOString()).toBe("2030-11-16T10:45:00.000Z");
 
     const request = () => createBooking({ businessId: business.id, serviceId: service.id, staffId: staff.id, customerId: customer.id, startsAt: slots[0].startsAt, createdByType: "AI" });
     const results = await Promise.allSettled([request(), request(), request()]);
@@ -94,7 +94,7 @@ describe("bookings", () => {
     const booking = await prisma.booking.findFirstOrThrow({ where: { staffId: staff.id } });
     await cancelBooking(actor, booking.id, "Rescheduling");
     const reopened = await findAvailability(business.id, service.id, date, { now: new Date("2026-11-01T00:00:00Z") });
-    expect(reopened[0].startsAt.toISOString()).toBe("2026-11-14T09:00:00.000Z");
+    expect(reopened[0].startsAt.toISOString()).toBe("2030-11-16T09:00:00.000Z");
   });
 
   it("rejects times outside real availability", async () => {
@@ -102,7 +102,7 @@ describe("bookings", () => {
     const service = await createService(actor, { name: "Consultation", durationMinutes: 30, bufferMinutes: 0, price: null });
     const staff = await createStaffMember(actor, { name: "Kofi", serviceIds: [service.id], days: [1], start: "09:00", end: "10:00" });
     await expect(
-      createBooking({ businessId: business.id, serviceId: service.id, staffId: staff.id, customerId: customer.id, startsAt: new Date("2026-11-16T15:00:00Z"), createdByType: "AI" }),
+      createBooking({ businessId: business.id, serviceId: service.id, staffId: staff.id, customerId: customer.id, startsAt: new Date("2030-11-18T15:00:00Z"), createdByType: "AI" }), // a Monday, outside Kofi's hours
     ).rejects.toThrow(/no longer available/);
   });
 });
