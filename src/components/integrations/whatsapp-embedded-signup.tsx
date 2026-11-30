@@ -22,8 +22,11 @@ declare global {
   }
 }
 
-/** Meta sends the sign-in code and the account details separately; this is how long to wait for both. */
-const DETAILS_WAIT_MS = 10_000;
+/**
+ * Meta sends the sign-in code and the account details separately. If the details have not
+ * arrived this long after the code, the code goes alone and the server looks them up.
+ */
+const DETAILS_WAIT_MS = 4_000;
 let initialisedAppId: string | null = null;
 
 type Props = { appId: string; configId: string; graphVersion: string };
@@ -41,12 +44,15 @@ export function WhatsAppEmbeddedSignup({ appId, configId, graphVersion }: Props)
   const code = useRef<string | null>(null);
   const checkboxId = useId();
 
-  const submitWhenReady = useCallback(() => {
-    if (!code.current || !details.current) return;
+  /** Sends the code with Meta's account details, or without them once waiting for them is over. */
+  const submitWhenReady = useCallback((withoutDetails = false) => {
+    if (!code.current || (!details.current && !withoutDetails)) return;
     const formData = new FormData();
     formData.set("code", code.current);
-    formData.set("wabaId", details.current.wabaId);
-    formData.set("phoneNumberId", details.current.phoneNumberId);
+    if (details.current) {
+      formData.set("wabaId", details.current.wabaId);
+      formData.set("phoneNumberId", details.current.phoneNumberId);
+    }
     formData.set("metaFeesAcknowledged", "on");
     code.current = null;
     details.current = null;
@@ -97,9 +103,7 @@ export function WhatsAppEmbeddedSignup({ appId, configId, graphVersion }: Props)
         code.current = received;
         submitWhenReady();
         window.setTimeout(() => {
-          if (code.current !== received) return;
-          code.current = null;
-          setNotice("Meta did not send your number's details. Click Connect WhatsApp and try again.");
+          if (code.current === received) submitWhenReady(true);
         }, DETAILS_WAIT_MS);
       },
       { config_id: configId, response_type: "code", override_default_response_type: true, extras: { setup: {}, sessionInfoVersion: "3" } },

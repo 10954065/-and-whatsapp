@@ -47,12 +47,21 @@ export const whatsappConnectSchema = z.object({
   metaFeesAcknowledged: metaFeesAcknowledgedField,
 });
 
-export const whatsappEmbeddedConnectSchema = z.object({
-  code: z.string().trim().min(1, "Meta did not return a sign-in code. Click Connect WhatsApp and try again.").max(2_000),
-  phoneNumberId: phoneNumberIdField,
-  wabaId: wabaIdField,
-  metaFeesAcknowledged: metaFeesAcknowledgedField,
-});
+/**
+ * Meta's popup normally reports the account and number it set up, but that browser message can
+ * be lost (privacy settings, extensions). Then only the code arrives and the server finds them.
+ */
+export const whatsappEmbeddedConnectSchema = z
+  .object({
+    code: z.string().trim().min(1, "Meta did not return a sign-in code. Click Connect WhatsApp and try again.").max(2_000),
+    phoneNumberId: phoneNumberIdField.optional(),
+    wabaId: wabaIdField.optional(),
+    metaFeesAcknowledged: metaFeesAcknowledgedField,
+  })
+  .refine((input) => Boolean(input.phoneNumberId) === Boolean(input.wabaId), {
+    error: "Meta sent only part of your number's details. Click Connect WhatsApp and try again.",
+    path: ["phoneNumberId"],
+  });
 
 export function credentialsFor(integration: Pick<Integration, "credentialsEnc">): ChannelCredentials {
   if (!integration.credentialsEnc) throw fail.precondition("This channel has no stored credentials.");
@@ -129,37 +138,86 @@ export async function connectWhatsApp(actor: TenantActor, input: z.infer<typeof 
   return saveWhatsAppNumber(actor, input, phone, credentials, "manual", existing);
 }
 
+type WhatsAppPick = { wabaId: string; phoneNumberId: string };
+
 /**
- * Connects the number an owner picked in Meta's Embedded Signup popup. The browser passes only
- * the one-time code and the ids the popup reported; each is checked with Meta before saving.
+ * Connects the number an owner picked in Meta's Embedded Signup popup. The browser passes the
+ * one-time code and, when the popup reported them, the account and number ids; ids from the
+ * browser are checked with Meta, and missing ones are read from what the token was granted.
  */
 export async function connectWhatsAppEmbedded(actor: TenantActor, input: z.infer<typeof whatsappEmbeddedConnectSchema>): Promise<Integration> {
   if (!actor.emailVerified) throw fail.precondition("Confirm your email address before connecting channels.");
   const { META_APP_ID, META_APP_SECRET } = env();
   if (!META_APP_ID || !META_APP_SECRET) throw fail.precondition("Connecting with Facebook is not set up on this platform yet. Use the manual form instead.");
-  const existing = await existingConnection(actor, "WHATSAPP", input.phoneNumberId);
-  await assertChannelAllowance(actor.businessId, input.phoneNumberId);
+  const reported = input.phoneNumberId && input.wabaId ? { phoneNumberId: input.phoneNumberId, wabaId: input.wabaId } : null;
+  // With the popup's ids, a number this workspace may not connect is refused before Meta is asked anything.
+  if (reported) await assertMayConnectNumber(actor, reported.phoneNumberId);
 
-  let accessToken: string;
+  const credentials: ChannelCredentials = { accessToken: await exchangeEmbeddedSignupCode(input.code) };
+  const pick = reported ?? (await findSharedWhatsAppNumber(credentials));
+  const existing = await assertMayConnectNumber(actor, pick.phoneNumberId);
+  const phone = await lookUpWhatsAppNumber(pick.phoneNumberId, credentials);
+  if (reported) await assertNumberInAccount(reported, credentials);
+  const registrationPin = phone.platform_type === "CLOUD_API" ? null : await registerNewNumber(pick.phoneNumberId, credentials);
+  await linkWhatsAppAccount(pick.wabaId, credentials);
+  return saveWhatsAppNumber(actor, pick, phone, registrationPin ? { ...credentials, registrationPin } : credentials, "embedded_signup", existing);
+}
+
+/** Refuses a number another workspace owns, or one past the plan's allowance. Returns this workspace's connection, if any. */
+async function assertMayConnectNumber(actor: TenantActor, phoneNumberId: string): Promise<Integration | null> {
+  const existing = await existingConnection(actor, "WHATSAPP", phoneNumberId);
+  await assertChannelAllowance(actor.businessId, phoneNumberId);
+  return existing;
+}
+
+async function exchangeEmbeddedSignupCode(code: string): Promise<string> {
   try {
-    accessToken = await exchangeBusinessLoginCode(input.code);
+    return await exchangeBusinessLoginCode(code);
   } catch (error) {
     throw fail.validation(`Meta did not accept the sign-in (${(error as Error).message}). Click Connect WhatsApp and try again.`);
   }
-  const credentials: ChannelCredentials = { accessToken };
-  const phone = await lookUpWhatsAppNumber(input.phoneNumberId, credentials);
+}
+
+async function assertNumberInAccount(pick: WhatsAppPick, credentials: ChannelCredentials): Promise<void> {
   let accountNumbers: string[];
   try {
-    accountNumbers = await listWhatsAppAccountNumberIds(input.wabaId, credentials);
+    accountNumbers = await listWhatsAppAccountNumberIds(pick.wabaId, credentials);
   } catch (error) {
     throw fail.validation(`WhatsApp rejected these details: ${(error as Error).message}`);
   }
-  if (!accountNumbers.includes(input.phoneNumberId)) {
+  if (!accountNumbers.includes(pick.phoneNumberId)) {
     throw fail.validation("This number is not part of the WhatsApp account you picked in Meta. Click Connect WhatsApp and choose the number again.");
   }
-  const registrationPin = phone.platform_type === "CLOUD_API" ? null : await registerNewNumber(input.phoneNumberId, credentials);
-  await linkWhatsAppAccount(input.wabaId, credentials);
-  return saveWhatsAppNumber(actor, input, phone, registrationPin ? { ...credentials, registrationPin } : credentials, "embedded_signup", existing);
+}
+
+const WHATSAPP_SCOPES = new Set(["whatsapp_business_management", "whatsapp_business_messaging"]);
+
+/**
+ * The WhatsApp account and number an Embedded Signup token was granted, for when the popup did
+ * not report them. Meta's token debugger names the shared accounts; this never guesses between
+ * several accounts or several numbers.
+ */
+async function findSharedWhatsAppNumber(credentials: ChannelCredentials): Promise<WhatsAppPick> {
+  let wabaIds: string[];
+  let numberIds: string[];
+  try {
+    const grants = await getGrantedScopes(credentials.accessToken);
+    wabaIds = [...new Set(grants.filter((grant) => WHATSAPP_SCOPES.has(grant.scope)).flatMap((grant) => grant.targetIds ?? []))];
+    numberIds = wabaIds.length === 1 ? await listWhatsAppAccountNumberIds(wabaIds[0]!, credentials) : [];
+  } catch (error) {
+    throw fail.validation(`WhatsApp rejected these details: ${(error as Error).message}`);
+  }
+  if (wabaIds.length === 0) throw fail.validation("Meta did not say which WhatsApp account you shared. Click Connect WhatsApp and try again.");
+  if (wabaIds.length > 1) {
+    throw fail.validation("You shared more than one WhatsApp account with SUNLEON AI. Click Connect WhatsApp again and choose just the one with your number.");
+  }
+  if (numberIds.length === 0) {
+    throw fail.validation("Your WhatsApp account has no phone number yet. Click Connect WhatsApp again and add your number on Meta's phone number step.");
+  }
+  if (numberIds.length > 1) {
+    throw fail.validation("Your WhatsApp account has more than one phone number, so SUNLEON AI cannot tell which one to use. Connect it with IDs and a token instead.");
+  }
+  return { wabaId: wabaIds[0]!, phoneNumberId: numberIds[0]! };
 }
 
 /** A number new to the Cloud API has to be registered before it can send or receive. Returns its PIN. */

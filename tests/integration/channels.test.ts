@@ -149,11 +149,14 @@ function stubEmbeddedGraph({
   platformType = "NOT_APPLICABLE",
   exchange = "ok",
   register = "ok",
+  sharedAccounts = [],
 }: {
   accountNumbers: string[];
   platformType?: string;
   exchange?: "ok" | "expired";
   register?: "ok" | "refused";
+  /** WhatsApp accounts the business token was granted, as Meta's token debugger reports them. */
+  sharedAccounts?: string[];
 }) {
   const calls: { url: string; method: string; body: string | null }[] = [];
   vi.stubGlobal(
@@ -161,6 +164,10 @@ function stubEmbeddedGraph({
     vi.fn(async (input: string | URL, init?: RequestInit) => {
       const url = String(input);
       calls.push({ url, method: init?.method ?? "GET", body: typeof init?.body === "string" ? init.body : null });
+      if (url.includes("/debug_token")) {
+        const grants = ["whatsapp_business_management", "whatsapp_business_messaging"].map((scope) => ({ scope, target_ids: sharedAccounts }));
+        return Response.json({ data: { app_id: "sunleon_app", is_valid: true, granular_scopes: grants } });
+      }
       if (url.includes("/oauth/access_token")) {
         return exchange === "ok"
           ? Response.json({ access_token: "EAAB_business_token", token_type: "bearer" })
@@ -188,6 +195,9 @@ describe("WhatsApp Embedded Signup", () => {
     expect(whatsappEmbeddedConnectSchema.safeParse({ ...details, metaFeesAcknowledged: "on" }).success).toBe(true);
     expect(whatsappEmbeddedConnectSchema.safeParse({ ...details, wabaId: "12/../3", metaFeesAcknowledged: "on" }).success).toBe(false);
     expect(whatsappEmbeddedConnectSchema.safeParse({ ...details, code: "", metaFeesAcknowledged: "on" }).success).toBe(false);
+    // Meta's popup does not always report the ids; the code alone is enough, but never half the ids.
+    expect(whatsappEmbeddedConnectSchema.safeParse({ code, metaFeesAcknowledged: "on" }).success).toBe(true);
+    expect(whatsappEmbeddedConnectSchema.safeParse({ code, wabaId: digits(), metaFeesAcknowledged: "on" }).success).toBe(false);
   });
 
   it("is refused until the platform's Meta app is configured", async () => {
@@ -298,6 +308,57 @@ describe("WhatsApp Embedded Signup", () => {
     );
     expect(calls.some((call) => call.url.endsWith("/subscribed_apps"))).toBe(false);
     expect(await prisma.integration.count({ where: { businessId: business.id, channel: "WHATSAPP" } })).toBe(0);
+  });
+
+  describe("when Meta's popup does not report the account and number", () => {
+    it("finds them from the WhatsApp account the business token was granted", async () => {
+      const { actor } = await setup();
+      useMetaApp();
+      const wabaId = digits();
+      const phoneNumberId = digits();
+      const calls = stubEmbeddedGraph({ accountNumbers: [phoneNumberId], sharedAccounts: [wabaId] });
+
+      const integration = await connectWhatsAppEmbedded(actor, { code, metaFeesAcknowledged: "on" });
+
+      expect(integration).toMatchObject({ channel: "WHATSAPP", status: "CONNECTED", externalAccountId: phoneNumberId, wabaId });
+      expect(calls).toContainEqual(expect.objectContaining({ url: expect.stringContaining(`/${wabaId}/subscribed_apps`), method: "POST" }));
+      expect(calls.some((call) => call.url.endsWith(`/${phoneNumberId}/register`))).toBe(true);
+    });
+
+    it("asks the owner to add a number when the shared account has none, and saves nothing", async () => {
+      const { actor, business } = await setup();
+      useMetaApp();
+      const calls = stubEmbeddedGraph({ accountNumbers: [], sharedAccounts: [digits()] });
+      await expect(connectWhatsAppEmbedded(actor, { code, metaFeesAcknowledged: "on" })).rejects.toThrow(/has no phone number yet/);
+      expect(calls.some((call) => call.url.endsWith("/subscribed_apps") || call.url.endsWith("/register"))).toBe(false);
+      expect(await prisma.integration.count({ where: { businessId: business.id, channel: "WHATSAPP" } })).toBe(0);
+    });
+
+    it("does not guess when the token names no account, several accounts, or several numbers", async () => {
+      const { actor, business } = await setup();
+      useMetaApp();
+      stubEmbeddedGraph({ accountNumbers: [digits()], sharedAccounts: [] });
+      await expect(connectWhatsAppEmbedded(actor, { code, metaFeesAcknowledged: "on" })).rejects.toThrow(/did not say which WhatsApp account/);
+      stubEmbeddedGraph({ accountNumbers: [digits()], sharedAccounts: [digits(), digits()] });
+      await expect(connectWhatsAppEmbedded(actor, { code, metaFeesAcknowledged: "on" })).rejects.toThrow(/more than one WhatsApp account/);
+      stubEmbeddedGraph({ accountNumbers: [digits(), digits()], sharedAccounts: [digits()] });
+      await expect(connectWhatsAppEmbedded(actor, { code, metaFeesAcknowledged: "on" })).rejects.toThrow(/more than one phone number/);
+      expect(await prisma.integration.count({ where: { businessId: business.id, channel: "WHATSAPP" } })).toBe(0);
+    });
+
+    it("still refuses a number another workspace has connected, before linking it", async () => {
+      const first = await setup();
+      const second = await setup();
+      useMetaApp();
+      const wabaId = digits();
+      const phoneNumberId = digits();
+      stubEmbeddedGraph({ accountNumbers: [phoneNumberId], sharedAccounts: [wabaId] });
+      await connectWhatsAppEmbedded(first.actor, { code, metaFeesAcknowledged: "on" });
+
+      const calls = stubEmbeddedGraph({ accountNumbers: [phoneNumberId], sharedAccounts: [wabaId] });
+      await expect(connectWhatsAppEmbedded(second.actor, { code, metaFeesAcknowledged: "on" })).rejects.toThrow(/already connected to another SUNLEON AI workspace/);
+      expect(calls.some((call) => call.url.endsWith("/subscribed_apps") || call.url.endsWith("/register"))).toBe(false);
+    });
   });
 });
 

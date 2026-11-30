@@ -7,16 +7,23 @@
 2. In Meta's window, log in with Facebook, choose or create the business, then add the phone
    number and type the code Meta sends to it. Press **Finish** on the last screen: closing the
    window there connects nothing.
-3. SUNLEON AI swaps Meta's one-time code (valid for 30 seconds) for the business's token,
-   checks the number belongs to the WhatsApp account chosen in Meta, registers the number with
+3. SUNLEON AI swaps Meta's one-time code for the business's token, checks the number belongs
+   to the WhatsApp account chosen in Meta, registers the number with
    the Cloud API if it is new to it (setting a random two-step verification PIN, stored
    encrypted with the token), links the account to the platform's webhooks, and saves the
    connection. Nothing is saved if any step fails, and the page says which one.
+   Meta's popup reports the chosen account and number with a browser message, which privacy
+   settings or extensions can block. If it has not arrived a few seconds after the code, the
+   code is sent alone and SUNLEON AI reads the account from what the token was granted
+   (`debug_token` granular scopes) and its one number. It refuses to guess between several
+   accounts or several numbers; those connect with the manual form.
 4. Add a payment method for the WhatsApp account in Meta's WhatsApp Manager before the free
    replies run out.
 
-A number that is still active in the WhatsApp or WhatsApp Business phone app cannot be added
-this way yet: keeping the phone app on the same number ("coexistence") is not supported.
+The number does not need to be on WhatsApp Business: any number that can receive a text or a
+call for the code works. It must **not** be active in the WhatsApp or WhatsApp Business phone
+app: keeping the phone app on the same number ("coexistence") is not supported, so delete the
+account in the app first. Meta's test number cannot be used for customers.
 
 ## Connect with IDs and a token (manual)
 

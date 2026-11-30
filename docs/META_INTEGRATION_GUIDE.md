@@ -34,8 +34,13 @@ and the **Instagram API with Unified Login**. No browser automation or unofficia
    * Add the **Facebook Login for Business** product. In its settings turn on
      **Login with the JavaScript SDK** and add `<APP_URL>`'s domain (for example
      `www.sunleon-ai.com`) to **Allowed domains for the JavaScript SDK**.
-   * Under **Configurations**, create one with the **WhatsApp Embedded Signup** login variation
-     and the `whatsapp_business_management` and `whatsapp_business_messaging` permissions.
+   * Under **Configurations**, press **Create from template** and pick **WhatsApp Embedded Signup
+     Configuration With 60 Expiration Token**. Plain **Create configuration** only offers the
+     **General** variation, which logs the owner in but never shows the WhatsApp account and
+     number screens. On the template's **Products** step tick only **WhatsApp Cloud API** (it
+     cannot be changed later); the token type (system user, 60 days) is fixed by the template.
+     The configuration must have the `whatsapp_business_management` and
+     `whatsapp_business_messaging` permissions.
    * Set its id as `META_WHATSAPP_CONFIG_ID` and redeploy. The button appears when
      `META_APP_ID`, `META_APP_SECRET` and `META_WHATSAPP_CONFIG_ID` are all set; the manual form
      stays available under it.
