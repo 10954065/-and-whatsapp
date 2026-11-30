@@ -134,8 +134,10 @@ export async function connectWhatsApp(actor: TenantActor, input: z.infer<typeof 
   if (platformAppId && tokenAppId && tokenAppId !== platformAppId) {
     throw fail.validation("This token was made for a different Meta app. Generate it for the SUNLEON AI app, or customer messages won't reach your inbox.");
   }
+  // A number added in WhatsApp Manager stays off the Cloud API until it is registered.
+  const registrationPin = phone.platform_type === "NOT_APPLICABLE" ? await registerNewNumber(input.phoneNumberId, credentials) : null;
   await linkWhatsAppAccount(input.wabaId, credentials);
-  return saveWhatsAppNumber(actor, input, phone, credentials, "manual", existing);
+  return saveWhatsAppNumber(actor, input, phone, registrationPin ? { ...credentials, registrationPin } : credentials, "manual", existing);
 }
 
 type WhatsAppPick = { wabaId: string; phoneNumberId: string };

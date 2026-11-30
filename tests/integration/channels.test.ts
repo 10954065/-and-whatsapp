@@ -38,18 +38,28 @@ afterEach(() => {
 });
 
 /** Fake Graph API: the phone number check, the token's app, and the webhook subscription. */
-function stubGraph({ tokenAppId, subscribe = "ok" }: { tokenAppId?: string; subscribe?: "ok" | "refused" } = {}) {
-  const calls: { url: string; method: string }[] = [];
+function stubGraph({
+  tokenAppId,
+  subscribe = "ok",
+  platformType,
+  register = "ok",
+}: { tokenAppId?: string; subscribe?: "ok" | "refused"; platformType?: string; register?: "ok" | "refused" } = {}) {
+  const calls: { url: string; method: string; body: string | null }[] = [];
   vi.stubGlobal(
     "fetch",
     vi.fn(async (input: string | URL, init?: RequestInit) => {
       const url = String(input);
-      calls.push({ url, method: init?.method ?? "GET" });
+      calls.push({ url, method: init?.method ?? "GET", body: typeof init?.body === "string" ? init.body : null });
       if (url.includes("/debug_token")) return Response.json({ data: { app_id: tokenAppId, is_valid: true } });
       if (url.endsWith("/subscribed_apps")) {
         return subscribe === "ok" ? Response.json({ success: true }) : Response.json({ error: { message: "(#200) Permissions error", code: 200 } }, { status: 403 });
       }
-      return Response.json({ id: "1", display_phone_number: "+233 24 400 0222", verified_name: "Linked Shop" });
+      if (url.endsWith("/register")) {
+        return register === "ok"
+          ? Response.json({ success: true })
+          : Response.json({ error: { message: "Two-step verification PIN mismatch.", code: 133005 } }, { status: 400 });
+      }
+      return Response.json({ id: "1", display_phone_number: "+233 24 400 0222", verified_name: "Linked Shop", ...(platformType ? { platform_type: platformType } : {}) });
     }),
   );
   return calls;
@@ -121,7 +131,7 @@ describe("WhatsApp connection", () => {
     const calls = stubGraph({ tokenAppId: "sunleon_app" });
     const wabaId = digits();
     await connectWhatsApp(actor, { phoneNumberId: digits(), wabaId, accessToken: "EAAG".padEnd(40, "l"), metaFeesAcknowledged: "on" });
-    expect(calls).toContainEqual({ url: expect.stringContaining(`/${wabaId}/subscribed_apps`), method: "POST" });
+    expect(calls).toContainEqual(expect.objectContaining({ url: expect.stringContaining(`/${wabaId}/subscribed_apps`), method: "POST" }));
   });
 
   it("refuses a token made for a different Meta app before linking anything", async () => {
@@ -129,6 +139,32 @@ describe("WhatsApp connection", () => {
     useMetaApp();
     const calls = stubGraph({ tokenAppId: "someone_elses_app" });
     await expect(connectWhatsApp(actor, { phoneNumberId: digits(), wabaId: digits(), accessToken: "EAAG".padEnd(40, "o"), metaFeesAcknowledged: "on" })).rejects.toThrow(/different Meta app/);
+    expect(calls.some((call) => call.url.endsWith("/subscribed_apps"))).toBe(false);
+    expect(await prisma.integration.count({ where: { businessId: business.id, channel: "WHATSAPP" } })).toBe(0);
+  });
+
+  it("switches on a number Meta has not put on the Cloud API yet, and keeps its PIN", async () => {
+    const { actor } = await setup();
+    const phoneNumberId = digits();
+    const calls = stubGraph({ platformType: "NOT_APPLICABLE" });
+    const integration = await connectWhatsApp(actor, { phoneNumberId, wabaId: digits(), accessToken: "EAAG".padEnd(40, "p"), metaFeesAcknowledged: "on" });
+    const registration = calls.find((call) => call.url.endsWith(`/${phoneNumberId}/register`));
+    const sent = JSON.parse(registration?.body ?? "{}") as { pin?: string };
+    expect(sent.pin).toMatch(/^\d{6}$/);
+    expect(credentialsFor(integration)).toEqual({ accessToken: "EAAG".padEnd(40, "p"), registrationPin: sent.pin });
+
+    // A number already on the Cloud API is left as it is.
+    const onCloud = stubGraph({ platformType: "CLOUD_API" });
+    await connectWhatsApp(actor, { phoneNumberId, wabaId: digits(), accessToken: "EAAG".padEnd(40, "q"), metaFeesAcknowledged: "on" });
+    expect(onCloud.some((call) => call.url.endsWith("/register"))).toBe(false);
+  });
+
+  it("explains a refused switch-on and links nothing", async () => {
+    const { actor, business } = await setup();
+    const calls = stubGraph({ platformType: "NOT_APPLICABLE", register: "refused" });
+    await expect(connectWhatsApp(actor, { phoneNumberId: digits(), wabaId: digits(), accessToken: "EAAG".padEnd(40, "s"), metaFeesAcknowledged: "on" })).rejects.toThrow(
+      /WhatsApp would not switch this number on/,
+    );
     expect(calls.some((call) => call.url.endsWith("/subscribed_apps"))).toBe(false);
     expect(await prisma.integration.count({ where: { businessId: business.id, channel: "WHATSAPP" } })).toBe(0);
   });
